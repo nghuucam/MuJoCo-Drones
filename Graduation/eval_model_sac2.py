@@ -71,7 +71,7 @@ def evaluate():
     parser.add_argument("--model-path",   type=str, default=None, help="Đường dẫn file model (.zip). Mặc định: tự tìm model SAC mới nhất")
     parser.add_argument("--level",        type=int, default=5,    help="Cấp độ cần test (0 đến 5, Mặc định: 5)")
     parser.add_argument("--episodes",     type=int, default=5,    help="Số lượng episode test (Mặc định: 5)")
-    parser.add_argument("--apf-mode",     type=str, default="zero", choices=["zero", "random", "none"],
+    parser.add_argument("--apf-mode",     type=str, default="none", choices=["zero", "random", "none"],
                         help="Chế độ APF hint: 'zero' (gán = 0.0, Mặc định), 'random' (nhiễu [-1, 1]), 'none' (giữ nguyên bình thường)")
     parser.add_argument("--camera-mode",  type=str, default="none", choices=["none", "zero", "random"],
                         help="Chế độ Camera FPV: 'none' (bình thường, Mặc định), 'zero' (ảnh đen che kín camera), 'random' (nhiễu hạt [0, 255])")
