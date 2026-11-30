@@ -15,3 +15,10 @@ render_demos2.py
 models/
 *.zip
 **/models/
+
+# Bỏ qua toàn bộ file model và log huấn luyện
+Graduation/models/
+Graduation/logs/
+*.zip
+*.pth
+*.pkl

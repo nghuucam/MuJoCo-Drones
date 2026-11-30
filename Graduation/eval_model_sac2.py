@@ -34,30 +34,55 @@ def get_default_model_path():
     return final_path
 
 
-def mask_apf_hint(obs, mode: str = "zero"):
-    """Loại bỏ thông tin APF hint (state[16]=alpha_hint, state[17]=beta_hint) trước khi đưa vào model."""
+def parse_bool_arg(val):
+    if isinstance(val, bool):
+        return val
+    v = str(val).strip().lower()
+    if v in ("true", "1", "yes", "y", "t"):
+        return True
+    if v in ("false", "0", "no", "n", "f"):
+        return False
+    raise argparse.ArgumentTypeError(f"Giá trị boolean không hợp lệ: '{val}' (hãy truyền True hoặc False)")
+
+
+def mask_observation(obs, apf_mode: str = "zero", camera_normal: bool = True):
+    """Vô hiệu hóa thông tin APF hint (state[16:18]) và/hoặc làm nhiễu ảnh Camera FPV (rgb) trước khi đưa vào model."""
     masked_state = obs["state"].copy()
-    if mode == "zero":
+    if apf_mode == "zero":
         masked_state[16] = 0.0
         masked_state[17] = 0.0
-    elif mode == "random":
+    elif apf_mode == "random":
         masked_state[16] = float(np.random.uniform(-1.0, 1.0))
         masked_state[17] = float(np.random.uniform(-1.0, 1.0))
+
+    if camera_normal:
+        masked_rgb = obs["rgb"]
+    else:
+        # Tạo nhiễu hạt ngẫu nhiên toàn khung hình [0, 255] giống như che/hỏng camera
+        masked_rgb = np.random.randint(0, 256, size=obs["rgb"].shape, dtype=np.uint8)
+
     return {
-        "rgb": obs["rgb"],
+        "rgb": masked_rgb,
         "state": masked_state,
     }
 
 
+def mask_apf_hint(obs, mode: str = "zero"):
+    """Giữ hàm tương thích ngược: chỉ loại bỏ APF hint."""
+    return mask_observation(obs, apf_mode=mode, camera_normal=True)
+
+
 def evaluate():
     parser = argparse.ArgumentParser(
-        description="Đánh giá Model SAC đã huấn luyện khi TẮT hoàn toàn APF hint (alpha_hint, beta_hint)"
+        description="Đánh giá Model SAC đã huấn luyện với Ablation Test: chặn APF hint và/hoặc làm nhiễu Camera FPV"
     )
     parser.add_argument("--model-path",   type=str, default=None, help="Đường dẫn file model (.zip). Mặc định: tự tìm model SAC mới nhất")
     parser.add_argument("--level",        type=int, default=5,    help="Cấp độ cần test (0 đến 5, Mặc định: 5)")
     parser.add_argument("--episodes",     type=int, default=5,    help="Số lượng episode test (Mặc định: 5)")
-    parser.add_argument("--apf-mode",     type=str, default="zero", choices=["zero", "random"],
-                        help="Cách vô hiệu hóa APF hint: 'zero' (gán = 0.0, Mặc định) hoặc 'random' (nhiễu ngẫu nhiên [-1, 1])")
+    parser.add_argument("--apf-mode",     type=str, default="zero", choices=["zero", "random", "none"],
+                        help="Chế độ APF hint: 'zero' (gán = 0.0, Mặc định), 'random' (nhiễu [-1, 1]), hoặc 'none' (giữ nguyên APF bình thường)")
+    parser.add_argument("--no-camera",    type=parse_bool_arg, nargs="?", const=False, default=True,
+                        help="Chế độ Camera FPV: True = camera bình thường (Mặc định), False = camera bị nhiễu giống như che camera")
     parser.add_argument("--no-gui",       action="store_true",    help="Tắt giao diện 3D (Chỉ in kết quả log)")
     parser.add_argument("--show-marker",  action="store_true",    help="Bật lại con trỏ chấm trắng khổng lồ trên đầu Drone")
     parser.add_argument("--quiet",        action="store_true",    help="Ẩn bảng in tọa độ chi tiết từng bước")
@@ -71,8 +96,13 @@ def evaluate():
 
     model_path = args.model_path if (args.model_path and os.path.exists(args.model_path)) else get_default_model_path()
 
+    camera_normal = bool(args.no_camera)
+    cam_status_str = "BÌNH THƯỜNG (True)" if camera_normal else "BỊ NHIỄU / CHE CAMERA (False)"
+    apf_status_str = "GIỮ NGUYÊN (NONE)" if args.apf_mode == "none" else f"{args.apf_mode.upper()} (state[16:18] bị vô hiệu hóa)"
+    mode_tag = f"APF: {args.apf_mode.upper()} | CAM: {'ON' if camera_normal else 'NOISE'}"
+
     print("=" * 80)
-    print("🛸 ĐÁNH GIÁ MÔ HÌNH DRONE SAC — KHÔNG TRUYỀN APF HINT (ABLATION TEST)")
+    print(f"🛸 ĐÁNH GIÁ MÔ HÌNH DRONE SAC — ABLATION TEST ({mode_tag})")
     print("=" * 80)
     print(f"📦 Đang nạp Model từ: {model_path}")
 
@@ -83,7 +113,8 @@ def evaluate():
     gui = not args.no_gui
     print(f"🎮 Giao diện 3D GUI : {'BẬT' if gui else 'TẮT'}")
     print(f"🎯 Cấp độ thử nghiệm: Level {args.level}")
-    print(f"🚫 Chế độ chặn APF  : {args.apf_mode.upper()} (state[16:18] bị vô hiệu hóa trước khi predict)")
+    print(f"🚫 Chế độ APF Hint  : {apf_status_str}")
+    print(f"📷 Chế độ Camera FPV: {cam_status_str}")
     print(f"💾 File log quỹ đạo thua: {args.failed_log}")
     print("-" * 80)
 
@@ -98,7 +129,7 @@ def evaluate():
     failed_episodes_data = []
 
     for ep in range(args.episodes):
-        print(f"\n▶️ --- EPISODE TEST {ep + 1}/{args.episodes} (Level {args.level} | NO APF HINT) ---")
+        print(f"\n▶️ --- EPISODE TEST {ep + 1}/{args.episodes} (Level {args.level} | {mode_tag}) ---")
         obs, info = env.reset()
 
         goal_p    = env.goal[0].copy()
@@ -124,8 +155,8 @@ def evaluate():
         step_count = 0
 
         for step in range(config.MAX_STEPS):
-            obs_no_apf = mask_apf_hint(obs, mode=args.apf_mode)
-            action, _states = model.predict(obs_no_apf, deterministic=True)
+            obs_masked = mask_observation(obs, apf_mode=args.apf_mode, camera_normal=camera_normal)
+            action, _states = model.predict(obs_masked, deterministic=True)
             obs, reward, terminated, truncated, info = env.step(action)
 
             cur_p     = env.pos[0]
@@ -151,7 +182,7 @@ def evaluate():
             if hasattr(env, "_fpv_window") and env._fpv_window is not None:
                 try:
                     env._fpv_window.title(
-                        f"FPV (NO APF) | Drone: [{cur_p[0]:+.2f}, {cur_p[1]:+.2f}, {cur_p[2]:.2f}] | Đích: {dist_goal:.2f}m"
+                        f"FPV ({mode_tag}) | Drone: [{cur_p[0]:+.2f}, {cur_p[1]:+.2f}, {cur_p[2]:.2f}] | Đích: {dist_goal:.2f}m"
                     )
                 except Exception:
                     pass
@@ -209,6 +240,7 @@ def evaluate():
                 "episode_index": int(ep + 1),
                 "level": int(args.level),
                 "apf_mode": args.apf_mode,
+                "no_camera": bool(camera_normal),
                 "result_type": result_type,
                 "reason": status_str,
                 "total_reward": float(ep_reward),
@@ -253,7 +285,7 @@ def evaluate():
         )
 
     print("\n" + "=" * 80)
-    print(f"📊 TỔNG HỢP KẾT QUẢ ĐÁNH GIÁ SAC (CHẶN APF HINT: {args.apf_mode.upper()})")
+    print(f"📊 TỔNG HỢP KẾT QUẢ ĐÁNH GIÁ SAC ({mode_tag})")
     print("=" * 80)
     print(f"   • Tổng số Episode test   : {n}")
     print(f"   • Phần thưởng trung bình : {np.mean(all_rews):.2f}")
