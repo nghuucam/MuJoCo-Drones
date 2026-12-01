@@ -17,7 +17,7 @@ for path in [current_dir, parent_dir, workspace_root]:
 
 from drone_ppo_curriculum_env import DronePPOCurriculumEnv
 from stable_baselines3 import TD3
-from stable_baselines3.common.noise import NormalActionNoise
+from stable_baselines3.common.noise import NormalActionNoise, OrnsteinUhlenbeckActionNoise
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
 import config
@@ -118,7 +118,10 @@ def parse_args():
 
     # Các siêu tham số đặc trưng của TD3
     parser.add_argument("--policy-delay", type=int, default=2, help="Số bước cập nhật Critic cho mỗi 1 lần cập nhật Actor & Target (Mặc định: 2)")
-    parser.add_argument("--action-noise", type=float, default=0.1, help="Độ lệch chuẩn (sigma) của nhiễu Gaussian cộng vào Action để khám phá (Mặc định: 0.1)")
+    parser.add_argument("--noise-type", type=str, default="normal", choices=["normal", "ou"], help="Loại nhiễu khám phá: 'normal' (Gaussian độc lập) hoặc 'ou' (Ornstein-Uhlenbeck có quán tính, Mặc định: normal)")
+    parser.add_argument("--action-noise", type=float, default=0.1, help="Độ lệch chuẩn (sigma) của nhiễu khám phá cộng vào Action (Mặc định: 0.1)")
+    parser.add_argument("--ou-theta", type=float, default=0.15, help="Hệ số hồi vị theta của nhiễu Ornstein-Uhlenbeck khi --noise-type=ou (Mặc định: 0.15)")
+    parser.add_argument("--ou-dt", type=float, default=0.1, help="Bước thời gian dt của nhiễu Ornstein-Uhlenbeck khi --noise-type=ou (Mặc định: 0.1)")
     parser.add_argument("--target-policy-noise", type=float, default=0.2, help="Nhiễu Gaussian làm trơn hành động ở mạng Target Actor (Mặc định: 0.2)")
     parser.add_argument("--target-noise-clip", type=float, default=0.5, help="Giới hạn cắt (clip) của nhiễu làm trơn ở mạng Target Actor (Mặc định: 0.5)")
     parser.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"], help="Thiết bị tính toán mạng nơ-ron TD3 ('auto', 'cuda', 'cpu', Mặc định: auto)")
@@ -221,7 +224,12 @@ def main():
     print(f"🧠 Replay Buffer: {args.buffer_size:,} mẫu (~{estimate_buffer_ram_gb(args.buffer_size):.2f} GB RAM) | Learning starts: {args.learning_starts:,}")
     print(f"📦 Batch Size: {args.batch_size} | Train freq: {args.train_freq} | Gradient steps: {args.gradient_steps}")
     print(f"⚙️ LR: {args.lr} | Gamma: {args.gamma} | Tau: {args.tau} | Policy Delay: {args.policy_delay}")
-    print(f"🎲 Action Noise (sigma): {args.action_noise} | Target Policy Noise: {args.target_policy_noise} (Clip: {args.target_noise_clip})")
+    noise_desc = (
+        f"OU (sigma={args.action_noise}, theta={args.ou_theta}, dt={args.ou_dt})"
+        if args.noise_type == "ou"
+        else f"Normal (sigma={args.action_noise})"
+    )
+    print(f"🎲 Action Noise: {noise_desc} | Target Policy Noise: {args.target_policy_noise} (Clip: {args.target_noise_clip})")
     print(f"🎯 Tổng số bước huấn luyện: {args.timesteps:,}")
     if args.no_curriculum:
         print(f"🚫 Curriculum Learning: TẮT (Khóa cứng độ khó cố định ở Level {target_level} từ đầu đến cuối)")
@@ -270,13 +278,20 @@ def main():
     callbacks.append(flight_logger_cb)
     print(f"📊 Nhật ký bay chi tiết (Excel CSV): {flight_log_path}")
 
-    # Khởi tạo nhiễu khám phá Gaussian cho 3 chiều hành động (alpha, beta, d)
+    # Khởi tạo nhiễu khám phá (Normal hoặc Ornstein-Uhlenbeck) cho 3 chiều hành động (alpha, beta, d)
     n_actions = vec_env.action_space.shape[-1]
     if args.action_noise > 0.0:
-        action_noise = NormalActionNoise(
-            mean=np.zeros(n_actions, dtype=np.float32),
-            sigma=args.action_noise * np.ones(n_actions, dtype=np.float32)
-        )
+        mean_arr = np.zeros(n_actions, dtype=np.float32)
+        sigma_arr = args.action_noise * np.ones(n_actions, dtype=np.float32)
+        if args.noise_type == "ou":
+            action_noise = OrnsteinUhlenbeckActionNoise(
+                mean=mean_arr,
+                sigma=sigma_arr,
+                theta=args.ou_theta,
+                dt=args.ou_dt,
+            )
+        else:
+            action_noise = NormalActionNoise(mean=mean_arr, sigma=sigma_arr)
     else:
         action_noise = None
 
