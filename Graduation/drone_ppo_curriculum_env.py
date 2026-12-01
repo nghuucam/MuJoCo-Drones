@@ -85,13 +85,16 @@ class DronePPOCurriculumEnv(
         self.control = DSLPIDControl(env=self)
 
         self.step_count = 0
+        self.no_progress_steps = 0
         self.previous_dist = 0.0
         self.best_dist_to_goal = 999.0
+        self.stagnant_anchor_dist = 999.0
         self.target_pos = np.array([0.0, 11.0, 1.0])
         self.target_rpy = np.array([0.0, 0.0, -math.pi / 2])
         self.collision = False
         self.win = False
         self.over_map = False
+        self.stagnant = False
         self.cleared_obstacles = set()
 
         self.x_min_limit = -7.0
@@ -173,13 +176,16 @@ class DronePPOCurriculumEnv(
         self.control.reset()
 
         self.step_count = 0
+        self.no_progress_steps = 0
         self.target_pos = start_pos.copy()
         self.target_rpy = np.array([0.0, 0.0, -math.pi / 2])
         self.previous_dist = np.linalg.norm(start_pos - self.goal[0])
         self.best_dist_to_goal = float(self.previous_dist)
+        self.stagnant_anchor_dist = float(self.previous_dist)
         self.collision = False
         self.win = False
         self.over_map = False
+        self.stagnant = False
         self.cleared_obstacles = set()
         self.accumulated_substep_reward = 0.0
         self.total_accumulated_reward = 0.0
@@ -283,11 +289,25 @@ class DronePPOCurriculumEnv(
 
         self.step_count += 1
 
+        # Kiểm tra dậm chân / bay vòng tròn: quá MAX_STAGNANT_STEPS bước liên tiếp không giảm được best_dist_to_goal
+        min_prog = float(getattr(config, "STAGNANT_MIN_PROGRESS", 0.05))
+        max_stag = int(getattr(config, "MAX_STAGNANT_STEPS", 15))
+        if self.stagnant_anchor_dist - self.best_dist_to_goal >= min_prog:
+            self.no_progress_steps = 0
+            self.stagnant_anchor_dist = self.best_dist_to_goal
+        else:
+            self.no_progress_steps += 1
+
+        if max_stag > 0 and self.no_progress_steps > max_stag and not self.win:
+            self.stagnant = True
+
         obs = self._get_obs()
         terminated = self._computeTerminated()
         truncated = self._computeTruncated()
 
-        if truncated and not self.win:
+        if self.stagnant and not (self.collision or self.over_map or self.win):
+            substep_accum_reward -= 20.0
+        elif truncated and not (self.win or self.collision or self.over_map or self.stagnant):
             substep_accum_reward -= 20.0
 
         self.accumulated_substep_reward = substep_accum_reward
@@ -391,10 +411,10 @@ class DronePPOCurriculumEnv(
         return False
 
     def _computeTerminated(self):
-        return self.collision or self.win or self.over_map
+        return self.collision or self.win or self.over_map or self.stagnant
 
     def _computeTruncated(self):
-        return self.step_count >= config.MAX_STEPS
+        return self.step_count >= config.MAX_STEPS and not self._computeTerminated()
 
     def _computeInfo(self):
         is_succ = bool(self.win and not self.collision)
@@ -403,9 +423,11 @@ class DronePPOCurriculumEnv(
             "is_success": is_succ,
             "success": is_succ,
             "step_count": int(self.step_count),
+            "no_progress_steps": int(self.no_progress_steps),
             "collision": bool(self.collision),
             "win": bool(self.win),
             "over_map": bool(self.over_map),
+            "stagnant": bool(self.stagnant),
             "over_step": over_step,
             "curriculum_level": int(self.current_level),
             "cleared_obstacles": int(len(self.cleared_obstacles)),
