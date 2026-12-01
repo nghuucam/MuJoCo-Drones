@@ -104,7 +104,7 @@ def parse_args():
     parser.add_argument("--timesteps", type=int, default=1000000, help="Tổng số bước huấn luyện TD3 (Mặc định: 1,000,000)")
     parser.add_argument("--save-freq", type=int, default=100000, help="Chu kỳ lưu checkpoint tổng thể (Mặc định: 100,000 bước)")
     parser.add_argument("--resume-model", type=str, default=None, help="Đường dẫn file model .zip để tiếp tục huấn luyện (Resume)")
-    parser.add_argument("--resume-buffer", type=str, default=None, help="Đường dẫn file replay buffer .pkl để nạp lại khi Resume (tùy chọn)")
+    parser.add_argument("--resume-buffer", type=str, default=None, help="Đường dẫn file replay buffer (.npz từ collect_expert_buffer.py hoặc .pkl) để nạp sẵn")
     parser.add_argument("--save-replay-buffer", action="store_true", help="Lưu kèm replay buffer ở mỗi checkpoint và khi kết thúc (tốn nhiều dung lượng đĩa)")
 
     parser.add_argument("--lr", type=float, default=3e-4, help="Tốc độ học Learning rate (Mặc định: 3e-4)")
@@ -149,6 +149,40 @@ def estimate_buffer_ram_gb(buffer_size: int) -> float:
     state_bytes = 18 * 4
     per_transition = 2 * (rgb_bytes + state_bytes) + 4 * 4 + 4 + 4
     return buffer_size * per_transition / (1024 ** 3)
+
+
+def load_seed_buffer(model: TD3, buffer_path: str):
+    """Nạp dữ liệu Replay Buffer mồi từ file nén .npz (collect_expert_buffer.py) hoặc file .pkl chuẩn SB3."""
+    if buffer_path.endswith(".npz"):
+        data = np.load(buffer_path)
+        obs_rgb = data["obs_rgb"]
+        obs_state = data["obs_state"]
+        next_rgb = data["next_rgb"]
+        next_state = data["next_state"]
+        actions = data["actions"]
+        rewards = data["rewards"]
+        dones = data["dones"]
+        timeouts = data["timeouts"]
+
+        rb = model.replay_buffer
+        n_envs = rb.n_envs
+        expected_rgb_shape = rb.obs_shape["rgb"]
+
+        if obs_rgb.shape[1:] != expected_rgb_shape and obs_rgb.shape[-1] == 3 and expected_rgb_shape[0] == 3:
+            obs_rgb = np.transpose(obs_rgb, (0, 3, 1, 2))
+            next_rgb = np.transpose(next_rgb, (0, 3, 1, 2))
+
+        total = (len(rewards) // n_envs) * n_envs
+        for idx in range(0, total, n_envs):
+            sl = slice(idx, idx + n_envs)
+            obs_batch = {"rgb": obs_rgb[sl], "state": obs_state[sl]}
+            next_batch = {"rgb": next_rgb[sl], "state": next_state[sl]}
+            infos = [{"TimeLimit.truncated": bool(t)} for t in timeouts[sl]]
+            rb.add(obs_batch, next_batch, actions[sl], rewards[sl], dones[sl], infos)
+        print(f"   ✅ Đã nạp thành công {rb.size() * n_envs:,} mẫu ({rb.size():,} hàng × {n_envs} workers) vào Replay Buffer!")
+    else:
+        model.load_replay_buffer(buffer_path)
+        print(f"   ✅ Buffer hiện có {model.replay_buffer.size() * model.replay_buffer.n_envs:,} mẫu!")
 
 
 def main():
@@ -266,10 +300,6 @@ def main():
     if args.resume_model and os.path.exists(args.resume_model):
         print(f"📦 Đang nạp trọng số mô hình cũ từ: {args.resume_model}")
         model = TD3.load(args.resume_model, env=vec_env, **td3_kwargs)
-        if args.resume_buffer and os.path.exists(args.resume_buffer):
-            print(f"📦 Đang nạp Replay Buffer từ: {args.resume_buffer}")
-            model.load_replay_buffer(args.resume_buffer)
-            print(f"   Buffer hiện có {model.replay_buffer.size():,} mẫu")
     else:
         model = TD3(
             policy="MultiInputPolicy",
@@ -277,6 +307,13 @@ def main():
             verbose=1,
             **td3_kwargs
         )
+
+    if args.resume_buffer:
+        if os.path.exists(args.resume_buffer):
+            print(f"📦 Đang nạp Replay Buffer từ: {args.resume_buffer}")
+            load_seed_buffer(model, args.resume_buffer)
+        else:
+            print(f"⚠️ Cảnh báo: Không tìm thấy file buffer tại '{args.resume_buffer}', sẽ bắt đầu với Buffer rỗng!")
 
     mode_str = f"TD3 - KHÓA CỨNG LEVEL {target_level} (NO CURRICULUM)" if args.no_curriculum else "TD3 - CURRICULUM DYNAMIC"
     print(f"\n🏁 BẮT ĐẦU HUẤN LUYỆN [{mode_str}] (Nhấn Ctrl+C để dừng an toàn bất kỳ lúc nào)...")
