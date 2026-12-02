@@ -18,7 +18,7 @@ LOGS_DIR = os.path.join(current_dir, "logs")
 
 
 def get_default_model_path():
-    final_path = os.path.join(MODELS_DIR, "sac", f"drone_sac_level{len(config.GOAL_Y_RANGES) - 1}_final.zip")
+    final_path = os.path.join(MODELS_DIR, "sac", "drone_sac_final.zip")
     if os.path.exists(final_path):
         return final_path
     if os.path.exists(MODELS_DIR):
@@ -69,10 +69,9 @@ def evaluate():
         description="Đánh giá Model SAC đã huấn luyện với Ablation Test đồng bộ cho APF hint và Camera FPV"
     )
     parser.add_argument("--model-path",   type=str, default=None, help="Đường dẫn file model (.zip). Mặc định: tự tìm model SAC mới nhất")
-    parser.add_argument("--level",        type=int, default=5,    help="Cấp độ cần test (0 đến 5, Mặc định: 5)")
     parser.add_argument("--episodes",     type=int, default=5,    help="Số lượng episode test (Mặc định: 5)")
     parser.add_argument("--apf-mode",     type=str, default="none", choices=["zero", "random", "none"],
-                        help="Chế độ APF hint: 'zero' (gán = 0.0, Mặc định), 'random' (nhiễu [-1, 1]), 'none' (giữ nguyên bình thường)")
+                        help="Chế độ APF hint: 'zero' (gán = 0.0), 'random' (nhiễu [-1, 1]), 'none' (giữ nguyên bình thường, Mặc định)")
     parser.add_argument("--camera-mode",  type=str, default="none", choices=["none", "zero", "random"],
                         help="Chế độ Camera FPV: 'none' (bình thường, Mặc định), 'zero' (ảnh đen che kín camera), 'random' (nhiễu hạt [0, 255])")
     parser.add_argument("--no-gui",       action="store_true",    help="Tắt giao diện 3D (Chỉ in kết quả log)")
@@ -81,10 +80,6 @@ def evaluate():
     parser.add_argument("--failed-log",   type=str, default=os.path.join(LOGS_DIR, "failed_trajectories_sac_no_apf.json"),
                         help="Đường dẫn lưu file JSON các quỹ đạo thất bại")
     args = parser.parse_args()
-
-    max_level = len(config.GOAL_Y_RANGES) - 1
-    if not 0 <= args.level <= max_level:
-        parser.error(f"--level phải nằm trong khoảng 0 đến {max_level} (nhận được: {args.level})")
 
     model_path = args.model_path if (args.model_path and os.path.exists(args.model_path)) else get_default_model_path()
 
@@ -111,14 +106,13 @@ def evaluate():
 
     gui = not args.no_gui
     print(f"🎮 Giao diện 3D GUI : {'BẬT' if gui else 'TẮT'}")
-    print(f"🎯 Cấp độ thử nghiệm: Level {args.level}")
+    print(f"🌵 Cấu hình bản đồ  : {config.NUM_OBSTACLES} cột xương rồng | Đích Y: {config.GOAL_Y_RANGE}m")
     print(f"🧭 Chế độ APF Hint  : {apf_desc_map[args.apf_mode]}")
     print(f"📷 Chế độ Camera FPV: {cam_desc_map[args.camera_mode]}")
     print(f"💾 File log quỹ đạo thua: {args.failed_log}")
     print("-" * 80)
 
     env = DronePPOCurriculumEnv(gui=gui, show_marker=args.show_marker)
-    env.set_level(args.level)
 
     model = SAC.load(model_path, env=env, buffer_size=1)
     print("✅ Đã nạp thành công mô hình SAC!")
@@ -128,7 +122,7 @@ def evaluate():
     failed_episodes_data = []
 
     for ep in range(args.episodes):
-        print(f"\n▶️ --- EPISODE TEST {ep + 1}/{args.episodes} (Level {args.level} | {mode_tag}) ---")
+        print(f"\n▶️ --- EPISODE TEST {ep + 1}/{args.episodes} ({mode_tag}) ---")
         obs, info = env.reset()
 
         goal_p    = env.goal[0].copy()
@@ -237,7 +231,6 @@ def evaluate():
 
             failed_episodes_data.append({
                 "episode_index": int(ep + 1),
-                "level": int(args.level),
                 "apf_mode": args.apf_mode,
                 "camera_mode": args.camera_mode,
                 "result_type": result_type,

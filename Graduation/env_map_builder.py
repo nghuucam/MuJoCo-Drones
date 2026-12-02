@@ -58,9 +58,9 @@ class MapBuilderMixin:
 
         return placed
 
-    def _generate_cactus_xml(self, start_pos, goal_pos, level):
+    def _generate_cactus_xml(self, start_pos, goal_pos):
         """Sinh chuỗi XML mô phỏng MuJoCo linh hoạt với các cột trụ có gai xương rồng ngẫu nhiên."""
-        num_obstacles = config.OBSTACLE_COUNTS.get(level, 3)
+        num_obstacles = int(getattr(config, "NUM_OBSTACLES", 13))
         self.obstacle_data = []
 
         obstacle_positions = self._sample_obstacle_positions(num_obstacles, start_pos, goal_pos)
@@ -149,7 +149,7 @@ class MapBuilderMixin:
         line_h = 0.005
 
         boundary_lines_xml = f"""
-    <!-- 4 Đường viền trắng chạy trên mặt đất giới hạn phạm vi bay của Drone cho Level {level} -->
+    <!-- 4 Đường viền trắng chạy trên mặt đất giới hạn phạm vi bay của Drone -->
     <geom name="boundary_line_left" type="box" pos="{x_min_limit:.3f} {mid_y:.3f} 0.006" size="{line_w} {len_y / 2.0:.3f} {line_h}" rgba="1 1 1 0.95" contype="0" conaffinity="0"/>
     <geom name="boundary_line_right" type="box" pos="{x_max_limit:.3f} {mid_y:.3f} 0.006" size="{line_w} {len_y / 2.0:.3f} {line_h}" rgba="1 1 1 0.95" contype="0" conaffinity="0"/>
     <geom name="boundary_line_back" type="box" pos="{mid_x:.3f} {y_max_limit:.3f} 0.006" size="{len_x / 2.0:.3f} {line_w} {line_h}" rgba="1 1 1 0.95" contype="0" conaffinity="0"/>

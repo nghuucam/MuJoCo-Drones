@@ -22,13 +22,9 @@ import config
 from flight_logger_callback import FlightLoggerCallback
 
 
-FIXED_LEVEL = len(config.GOAL_Y_RANGES) - 1
-
-
-def make_env(rank: int, seed: int = 0, level: int = FIXED_LEVEL):
+def make_env(rank: int, seed: int = 0):
     def _init():
         env = DronePPOCurriculumEnv(gui=False)
-        env.set_level(level)
         env.reset(seed=seed + rank)
         return env
     return _init
@@ -42,7 +38,7 @@ def parse_ent_coef(value: str):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description=f"Huấn luyện song song SAC cho Drone (khóa cứng Level {FIXED_LEVEL}, không Curriculum)")
+    parser = argparse.ArgumentParser(description="Huấn luyện song song SAC cho Drone với Cột trụ Gai xương rồng")
     parser.add_argument("--exp-name", type=str, default=None, help="Tên thí nghiệm riêng biệt để cách ly thư mục models, logs và flight_log")
     parser.add_argument("--num-cpu", type=int, default=4, help="Số lượng CPU workers chạy song song (Mặc định: 4)")
     parser.add_argument("--timesteps", type=int, default=1000000, help="Tổng số bước huấn luyện SAC (Mặc định: 1,000,000)")
@@ -87,7 +83,6 @@ def estimate_buffer_ram_gb(buffer_size: int) -> float:
 
 def main():
     args = parse_args()
-    level = FIXED_LEVEL
 
     if args.exp_name:
         models_dir = os.path.join(current_dir, "models", args.exp_name)
@@ -102,15 +97,15 @@ def main():
         logs_dir = os.path.join(current_dir, "logs", "sac")
         flight_log_path = os.path.join(logs_dir, "drone_flight_log_sac.csv")
         monitor_log_path = os.path.join(logs_dir, "monitor_sac.csv")
-        ckpt_prefix = f"drone_sac_level{level}_{args.num_cpu}cpu"
-        final_filename = f"drone_sac_level{level}_final.zip"
-        interrupted_filename = f"drone_sac_level{level}_interrupted.zip"
+        ckpt_prefix = f"drone_sac_{args.num_cpu}cpu"
+        final_filename = "drone_sac_final.zip"
+        interrupted_filename = "drone_sac_interrupted.zip"
 
     os.makedirs(models_dir, exist_ok=True)
     os.makedirs(logs_dir, exist_ok=True)
 
     print("=" * 85)
-    print(f"🌵 HUẤN LUYỆN SONG SONG SAC (KHÓA CỨNG LEVEL {level}) + ẢNH FPV & TỌA ĐỘ ĐÍCH (GRADUATION)")
+    print("🌵 HUẤN LUYỆN SONG SONG SAC + ẢNH FPV & TỌA ĐỘ ĐÍCH (GRADUATION)")
     print("=" * 85)
     if args.exp_name:
         print(f"🏷️ Tên thí nghiệm (Exp Name): {args.exp_name} (Thư mục độc lập)")
@@ -121,7 +116,7 @@ def main():
     print(f"📦 Batch Size: {args.batch_size} | Train freq: {args.train_freq} | Gradient steps: {args.gradient_steps}")
     print(f"⚙️ LR: {args.lr} | Gamma: {args.gamma} | Tau: {args.tau} | Ent: {args.ent_coef} | Target Entropy: {args.target_entropy}")
     print(f"🎯 Tổng số bước huấn luyện: {args.timesteps:,}")
-    print(f"🚫 Curriculum Learning: KHÔNG DÙNG (Khóa cứng Level {level} từ đầu đến cuối)")
+    print(f"🌵 Cấu hình bản đồ: {config.NUM_OBSTACLES} cột xương rồng | Đích Y: {config.GOAL_Y_RANGE}m")
     print(f"🛡️ Margin va chạm gai (Collision Margin): {config.COLLISION_MARGIN}m")
     print(f"🎯 Bán kính đích (Goal Threshold): {config.GOAL_THRESHOLD}m | Độ cao đích: [{config.GOAL_Z_MIN}, {config.GOAL_Z_MAX}]m")
     print(f"📁 Thư mục lưu Models: {models_dir}")
@@ -131,11 +126,10 @@ def main():
     print("-" * 85)
 
     print(f"⏳ Đang khởi tạo {args.num_cpu} tiến trình môi trường MuJoCo...")
-    env_fns = [make_env(rank=i, seed=42, level=level) for i in range(args.num_cpu)]
+    env_fns = [make_env(rank=i, seed=42) for i in range(args.num_cpu)]
     vec_env = SubprocVecEnv(env_fns)
     vec_env = VecMonitor(vec_env, filename=monitor_log_path)
-    vec_env.env_method("set_level", level)
-    print(f"✅ Đã khởi tạo thành công tất cả các CPU workers (Level cố định: {level})!")
+    print("✅ Đã khởi tạo thành công tất cả các CPU workers!")
 
     callbacks = []
 
@@ -184,7 +178,7 @@ def main():
             **sac_kwargs
         )
 
-    print(f"\n🏁 BẮT ĐẦU HUẤN LUYỆN [SAC - KHÓA CỨNG LEVEL {level}] (Nhấn Ctrl+C để dừng an toàn bất kỳ lúc nào)...")
+    print("\n🏁 BẮT ĐẦU HUẤN LUYỆN [SAC] (Nhấn Ctrl+C để dừng an toàn bất kỳ lúc nào)...")
     print("=" * 85)
 
     start_t = time.time()
