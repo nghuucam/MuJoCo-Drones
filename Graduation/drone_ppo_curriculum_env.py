@@ -76,7 +76,9 @@ class DronePPOCurriculumEnv(
                 low=0, high=255, shape=(config.IMG_HEIGHT, config.IMG_WIDTH, 3), dtype=np.uint8
             ),
             "state": spaces.Box(
-                low=-50.0, high=50.0, shape=(18,), dtype=np.float32
+                low=np.array([0.0, -1.0, -1.0], dtype=np.float32),
+                high=np.array([1.0, 1.0, 1.0], dtype=np.float32),
+                dtype=np.float32
             )
         })
 
@@ -310,22 +312,20 @@ class DronePPOCurriculumEnv(
 
     def _computeSubstepReward(self):
         """Hàm tính điểm thưởng chuẩn hóa tinh gọn:
-        1. R_time: Chi phí thời gian (-0.002 mỗi substep).
-        2. R_progress: Thưởng tiến độ hướng đích (+1.0 * progress).
-        3. R_idle: Phạt lười di chuyển có điều kiện (-0.005 mỗi substep nếu đường trống > 1.5m và tốc độ < 0.1m/s).
-        4. R_proximity: Cảnh báo tiệm cận rủi ro sát gai (-0.005 mỗi substep nếu khoảng cách < 0.1m).
-        5. R_altitude_boundary: Phạt tì đè biên sàn / trần (-0.01 mỗi substep nếu z <= MIN_Z+0.05 hoặc z >= MAX_Z-0.05).
-        6. R_terminal: Thưởng chạm đích (+20.0 + 0.02 * remaining_steps) / Phạt va chạm, văng map, hết bước (-20.0).
+        1. R_progress: Thưởng tiến độ kỷ lục hướng đích (+0.5 * (d_best - d_cur)).
+        2. R_idle: Phạt lười di chuyển có điều kiện (-0.005 mỗi substep nếu đường trống > 1.5m và tốc độ < 0.1m/s).
+        3. R_altitude_boundary: Phạt tì đè biên sàn / trần (-0.01 mỗi substep nếu z <= MIN_Z+0.05 hoặc z >= MAX_Z-0.05).
+        4. R_terminal: Thưởng chạm đích (+20.0 + 0.02 * remaining_steps, với MAX_STEPS = 50) / Phạt va chạm, văng map, hết bước, dậm chân (-20.0).
         """
         cur_p = self.pos[0]
         cur_dist_goal = float(np.linalg.norm(cur_p - self.goal[0]))
 
-        r = -0.002
+        r = 0.0
 
         if cur_dist_goal < self.best_dist_to_goal:
             progress = self.best_dist_to_goal - cur_dist_goal
             self.best_dist_to_goal = cur_dist_goal
-            r += 1.0 * progress
+            r += 0.5 * progress
 
         self.previous_dist = cur_dist_goal
 
@@ -334,9 +334,6 @@ class DronePPOCurriculumEnv(
         speed = float(np.linalg.norm(cur_v))
 
         if min_obstacle_dist > 1.5 and speed < 0.1:
-            r -= 0.005
-
-        if min_obstacle_dist < 0.1:
             r -= 0.005
 
         if cur_p[2] <= config.MIN_Z + 0.05 or cur_p[2] >= config.MAX_Z - 0.05:
@@ -429,33 +426,38 @@ class DronePPOCurriculumEnv(
         }
 
     def _get_obs(self):
-        """Tạo không gian quan sát đa phương thức gồm ảnh FPV và vector trạng thái có nhiễu tương đối ±(0–5%)."""
+        """Tạo không gian quan sát đa phương thức: ảnh FPV RGB + [khoảng cách tới đích, góc lệch yaw, góc lệch pitch] (không APF)."""
         fpv_img = self._get_fpv_image()
         cur_p = self.pos[0]
-        cur_v = self.vel[0]
         cur_rpy = self.rpy[0]
         g_p = self.goal[0]
         rel_vec = g_p - cur_p
+
         dist = float(np.linalg.norm(rel_vec))
-        alpha_hint, beta_hint = self._compute_apf_hint()
+        max_dist = float(getattr(config, "MAX_GOAL_DIST", 25.0))
+        dist_norm = float(np.clip(dist / max_dist, 0.0, 1.0))
+
+        goal_yaw = math.atan2(float(rel_vec[1]), float(rel_vec[0]))
+        rel_yaw = (goal_yaw - float(cur_rpy[2]) + math.pi) % (2.0 * math.pi) - math.pi
+        rel_yaw_norm = float(rel_yaw / math.pi)
+
+        horiz_dist = math.hypot(float(rel_vec[0]), float(rel_vec[1]))
+        rel_pitch = math.atan2(float(rel_vec[2]), max(horiz_dist, 1e-6))
+        rel_pitch_norm = float(rel_pitch / (0.5 * math.pi))
 
         state_vec = np.array([
-            float(cur_p[0]), float(cur_p[1]), float(cur_p[2]),
-            float(cur_v[0]), float(cur_v[1]), float(cur_v[2]),
-            float(cur_rpy[0]), float(cur_rpy[1]), float(cur_rpy[2]),
-            float(g_p[0]), float(g_p[1]), float(g_p[2]),
-            float(rel_vec[0]), float(rel_vec[1]), float(rel_vec[2]),
-            dist,
-            alpha_hint,
-            beta_hint
+            dist_norm,
+            rel_yaw_norm,
+            rel_pitch_norm,
         ], dtype=np.float32)
 
         noise_ratio = float(getattr(config, "OBS_STATE_REL_NOISE", 0.05))
         if noise_ratio > 0.0:
             rel_delta = np.random.uniform(-noise_ratio, noise_ratio, size=state_vec.shape).astype(np.float32)
             state_vec = state_vec * (1.0 + rel_delta)
-            state_vec[16:18] = np.clip(state_vec[16:18], -1.0, 1.0)
-            state_vec = np.clip(state_vec, -50.0, 50.0)
+
+        state_vec[0] = float(np.clip(state_vec[0], 0.0, 1.0))
+        state_vec[1:3] = np.clip(state_vec[1:3], -1.0, 1.0)
 
         return {
             "rgb": fpv_img,

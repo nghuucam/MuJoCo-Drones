@@ -35,14 +35,15 @@ def get_default_model_path():
 
 
 def mask_observation(obs, apf_mode: str = "zero", camera_mode: str = "none"):
-    """Vô hiệu hóa APF hint (state[16:18]) và/hoặc Camera FPV (rgb) theo 3 chế độ đồng bộ: 'none', 'zero', 'random'."""
+    """Vô hiệu hóa APF hint (nếu state cũ >= 18 chiều) và/hoặc Camera FPV (rgb) theo 3 chế độ: 'none', 'zero', 'random'."""
     masked_state = obs["state"].copy()
-    if apf_mode == "zero":
-        masked_state[16] = 0.0
-        masked_state[17] = 0.0
-    elif apf_mode == "random":
-        masked_state[16] = float(np.random.uniform(-1.0, 1.0))
-        masked_state[17] = float(np.random.uniform(-1.0, 1.0))
+    if masked_state.shape[0] >= 18:
+        if apf_mode == "zero":
+            masked_state[16] = 0.0
+            masked_state[17] = 0.0
+        elif apf_mode == "random":
+            masked_state[16] = float(np.random.uniform(-1.0, 1.0))
+            masked_state[17] = float(np.random.uniform(-1.0, 1.0))
 
     if camera_mode == "zero":
         # Tô đen toàn bộ ảnh (0) — tương đương lấy nắp đen che kín ống kính camera

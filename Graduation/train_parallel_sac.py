@@ -76,7 +76,7 @@ def parse_args():
 def estimate_buffer_ram_gb(buffer_size: int) -> float:
     """Ước lượng RAM của DictReplayBuffer (lưu cả obs và next_obs)."""
     rgb_bytes = config.IMG_HEIGHT * config.IMG_WIDTH * 3
-    state_bytes = 18 * 4
+    state_bytes = 3 * 4
     per_transition = 2 * (rgb_bytes + state_bytes) + 3 * 4 + 4 + 4
     return buffer_size * per_transition / (1024 ** 3)
 
