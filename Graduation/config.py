@@ -12,6 +12,18 @@ GOAL_Z_MAX = 2.3
 
 NUM_OBSTACLES = 13
 
+# Cấu hình 3 cấp độ Curriculum Learning:
+# - Level 1: Bản đồ trống trơn, chỉ có chấm đỏ đích ở cuối đường
+# - Level 2: Bản đồ có các cột trụ nhẵn, không có gai
+# - Level 3: Bản đồ đầy đủ cột trụ có gai xương rồng
+MIN_CURRICULUM_LEVEL = 1
+MAX_CURRICULUM_LEVEL = 3
+CURRICULUM_LEVELS = {
+    1: {"name": "Bản đồ trống (Chỉ có đích)", "num_obstacles": 0,            "has_spikes": False},
+    2: {"name": "Cột trụ nhẵn (Không gai)",   "num_obstacles": NUM_OBSTACLES, "has_spikes": False},
+    3: {"name": "Cột trụ gai xương rồng",     "num_obstacles": NUM_OBSTACLES, "has_spikes": True},
+}
+
 OBSTACLE_POSITIONS = [
     [-4.50, 7.50],
     [ 0.00, 7.00],

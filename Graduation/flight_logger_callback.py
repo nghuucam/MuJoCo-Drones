@@ -34,6 +34,7 @@ class FlightLoggerCallback(BaseCallback):
                 self.csv_writer.writerow([
                     "Eposide",
                     "Step",
+                    "Level",
                     "Start",
                     "End",
                     "X",
@@ -70,6 +71,7 @@ class FlightLoggerCallback(BaseCallback):
             self.env_accum_rewards[i] += r
 
             step = info.get("step_count", len(self.env_buffers[i]) + 1)
+            lvl = int(info.get("curriculum_level", 3))
 
             start = info.get("start_pos", [0.0, 11.0, 1.0])
             start_str = f"[{start[0]:.2f}, {start[1]:.2f}, {start[2]:.2f}]"
@@ -96,6 +98,7 @@ class FlightLoggerCallback(BaseCallback):
             row = [
                 None,
                 step,
+                lvl,
                 start_str,
                 end_str,
                 x,

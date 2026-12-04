@@ -58,9 +58,14 @@ class MapBuilderMixin:
 
         return placed
 
-    def _generate_cactus_xml(self, start_pos, goal_pos):
-        """Sinh chuỗi XML mô phỏng MuJoCo linh hoạt với các cột trụ có gai xương rồng ngẫu nhiên."""
-        num_obstacles = int(getattr(config, "NUM_OBSTACLES", 13))
+    def _generate_cactus_xml(self, start_pos, goal_pos, level: int = 3):
+        """Sinh chuỗi XML mô phỏng MuJoCo theo cấp độ Curriculum (1: trống, 2: cột nhẵn, 3: cột có gai)."""
+        level_cfg = getattr(config, "CURRICULUM_LEVELS", {}).get(
+            int(level),
+            {"num_obstacles": int(getattr(config, "NUM_OBSTACLES", 13)), "has_spikes": True},
+        )
+        num_obstacles = int(level_cfg["num_obstacles"])
+        has_spikes = bool(level_cfg["has_spikes"])
         self.obstacle_data = []
 
         obstacle_positions = self._sample_obstacle_positions(num_obstacles, start_pos, goal_pos)
@@ -71,7 +76,11 @@ class MapBuilderMixin:
             h_total = float(getattr(config, "FIXED_OBSTACLE_HEIGHT", 3.0))
             h_half = h_total / 2.0
 
-            num_spikes = random.randint(config.SPIKES_PER_PILLAR_MIN, config.SPIKES_PER_PILLAR_MAX)
+            num_spikes = (
+                random.randint(config.SPIKES_PER_PILLAR_MIN, config.SPIKES_PER_PILLAR_MAX)
+                if has_spikes
+                else 0
+            )
             spikes_list = []
             spikes_xml = ""
 

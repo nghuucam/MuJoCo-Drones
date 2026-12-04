@@ -30,18 +30,19 @@ class DronePPOCurriculumEnv(
     CameraGUIMixin,
     BaseAviary,
 ):
-    """Môi trường Gymnasium cho Drone RL với Cột trụ Gai xương rồng ngẫu nhiên (độ khó tối đa cố định).
+    """Môi trường Gymnasium cho Drone RL tích hợp Curriculum Learning 3 cấp độ & Cột trụ Gai xương rồng.
 
     Kiến trúc tách thành 4 module độc lập:
     1. drone_ppo_curriculum_env.py : Vòng lặp RL cốt lõi (reset, step, reward, collision/win/overmap, obs).
     2. env_apf_geometry.py         : Tính khoảng cách cột/gai vector hóa & Trường thế nhân tạo (APF).
-    3. env_map_builder.py          : Phân bố vị trí cột ngẫu nhiên & Sinh cấu trúc XML MuJoCo 3D.
+    3. env_map_builder.py          : Phân bố vị trí cột ngẫu nhiên & Sinh cấu trúc XML MuJoCo 3D theo Level.
     4. env_camera_gui.py           : Chụp ảnh Camera FPV 64x64, điều khiển 3D Viewer & cửa sổ POV Tkinter.
     """
 
-    def __init__(self, gui: bool = False, show_marker: bool = True):
+    def __init__(self, gui: bool = False, show_marker: bool = True, initial_level: int = config.MAX_CURRICULUM_LEVEL):
         self.gui_mode = gui
         self.show_marker = show_marker
+        self.current_level = int(np.clip(initial_level, config.MIN_CURRICULUM_LEVEL, config.MAX_CURRICULUM_LEVEL))
 
         self.goal = np.array([[0.0, -9.5, 1.5]])
         self.obstacle_data = []
@@ -49,6 +50,7 @@ class DronePPOCurriculumEnv(
         xml_str = self._generate_cactus_xml(
             start_pos=[0.0, 11.0, 1.0],
             goal_pos=self.goal[0],
+            level=self.current_level,
         )
 
         super().__init__(
@@ -115,8 +117,12 @@ class DronePPOCurriculumEnv(
         self._fpv_label = None
         self._fpv_img_tk = None
 
+    def set_level(self, level: int):
+        """Cập nhật cấp độ Curriculum (Level 1 đến 3)."""
+        self.current_level = int(np.clip(level, config.MIN_CURRICULUM_LEVEL, config.MAX_CURRICULUM_LEVEL))
+
     def reset(self, seed=None, options=None):
-        """Khởi tạo lại môi trường cho episode mới ở độ khó tối đa."""
+        """Khởi tạo lại môi trường cho episode mới dựa trên level hiện tại."""
         if seed is not None:
             np.random.seed(seed)
             random.seed(seed)
@@ -134,6 +140,7 @@ class DronePPOCurriculumEnv(
         xml_str = self._generate_cactus_xml(
             start_pos=start_pos,
             goal_pos=self.goal[0],
+            level=self.current_level,
         )
 
         self.model = mujoco.MjModel.from_xml_string(xml_str)
@@ -194,6 +201,7 @@ class DronePPOCurriculumEnv(
         self.x_max_limit = float(max(max_obs_x + config.OVERMAP_X_MARGIN, start_pos[0] + 0.5, self.goal[0][0] + 0.5))
 
         obs = self._get_obs()
+        info["curriculum_level"] = int(self.current_level)
         info["is_success"] = False
         info["success"] = False
 
@@ -417,6 +425,7 @@ class DronePPOCurriculumEnv(
             "over_map": bool(self.over_map),
             "stagnant": bool(self.stagnant),
             "over_step": over_step,
+            "curriculum_level": int(self.current_level),
             "cleared_obstacles": int(len(self.cleared_obstacles)),
             "accumulated_reward": float(self.accumulated_substep_reward),
             "total_reward": float(self.total_accumulated_reward),

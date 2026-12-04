@@ -2,7 +2,9 @@ import os
 import sys
 import time
 import argparse
+from collections import deque
 import multiprocessing as mp
+import numpy as np
 import torch
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -14,17 +16,92 @@ for path in [current_dir, parent_dir, workspace_root]:
         sys.path.insert(0, path)
 
 from drone_ppo_curriculum_env import DronePPOCurriculumEnv
-#from stable_baselines3 import SAC
-from sbx import SAC
+from stable_baselines3 import SAC
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
-from stable_baselines3.common.callbacks import CheckpointCallback
+from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
 import config
 from flight_logger_callback import FlightLoggerCallback
 
 
-def make_env(rank: int, seed: int = 0):
+class GlobalCurriculumCallback(BaseCallback):
+    """Callback theo dõi Success Rate toàn cục để chuyển cấp Curriculum (Level 1 -> 2 -> 3) cho tất cả CPU workers."""
+
+    def __init__(
+        self,
+        window_size: int = 100,
+        threshold_advance: float = 0.8,
+        threshold_retreat: float = 0.2,
+        min_level: int = config.MIN_CURRICULUM_LEVEL,
+        max_level: int = config.MAX_CURRICULUM_LEVEL,
+        start_level: int = config.MIN_CURRICULUM_LEVEL,
+        verbose: int = 1,
+    ):
+        super().__init__(verbose)
+        self.window_size = window_size
+        self.threshold_advance = threshold_advance
+        self.threshold_retreat = threshold_retreat
+        self.min_level = min_level
+        self.max_level = max_level
+        self.current_level = start_level
+        self.episode_outcomes = deque(maxlen=window_size)
+
+    def _init_callback(self) -> None:
+        self._update_env_levels()
+
+    def _update_env_levels(self) -> None:
+        self.training_env.env_method("set_level", self.current_level)
+
+    def _on_step(self) -> bool:
+        self.logger.record("curriculum/level", float(self.current_level))
+        if len(self.episode_outcomes) > 0:
+            self.logger.record("curriculum/win_rate", float(np.mean(self.episode_outcomes)))
+
+        # Bỏ qua giai đoạn thu thập ngẫu nhiên ban đầu (learning_starts) của SAC để tránh hạ level oan
+        if self.num_timesteps < getattr(self.model, "learning_starts", 0):
+            return True
+
+        dones = self.locals.get("dones", [])
+        infos = self.locals.get("infos", [])
+        for done, info in zip(dones, infos):
+            if done and "is_success" in info:
+                self.episode_outcomes.append(float(info.get("is_success", False)))
+                self._maybe_adjust_level()
+
+        return True
+
+    def _maybe_adjust_level(self) -> None:
+        if len(self.episode_outcomes) < self.window_size:
+            return
+
+        success_rate = float(np.mean(self.episode_outcomes))
+
+        if success_rate >= self.threshold_advance and self.current_level < self.max_level:
+            self.current_level += 1
+            self.episode_outcomes.clear()
+            self._update_env_levels()
+            if self.verbose > 0:
+                lvl_name = config.CURRICULUM_LEVELS[self.current_level]["name"]
+                print(
+                    f"\n🎉 [CURRICULUM UP] Success Rate đạt {success_rate * 100:.1f}% >= {self.threshold_advance * 100:.1f}%!"
+                )
+                print(f"🚀 TỰ ĐỘNG CHUYỂN SANG LEVEL {self.current_level} ({lvl_name}) cho tất cả các CPU!\n")
+
+        elif success_rate <= self.threshold_retreat and self.current_level > self.min_level:
+            self.current_level -= 1
+            self.episode_outcomes.clear()
+            self._update_env_levels()
+            if self.verbose > 0:
+                lvl_name = config.CURRICULUM_LEVELS[self.current_level]["name"]
+                print(
+                    f"\n⚠️ [CURRICULUM DOWN] Success Rate tụt xuống {success_rate * 100:.1f}% <= {self.threshold_retreat * 100:.1f}%!"
+                )
+                print(f"📉 HẠ BỚT ĐỘ KHÓ VỀ LEVEL {self.current_level} ({lvl_name}) để drone học lại nền tảng!\n")
+
+
+def make_env(rank: int, seed: int = 0, initial_level: int = config.MIN_CURRICULUM_LEVEL):
     def _init():
-        env = DronePPOCurriculumEnv(gui=False)
+        env = DronePPOCurriculumEnv(gui=False, initial_level=initial_level)
+        env.set_level(initial_level)
         env.reset(seed=seed + rank)
         return env
     return _init
@@ -38,7 +115,7 @@ def parse_ent_coef(value: str):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Huấn luyện song song SAC cho Drone với Cột trụ Gai xương rồng")
+    parser = argparse.ArgumentParser(description="Huấn luyện song song SAC cho Drone với Curriculum Learning 3 cấp độ")
     parser.add_argument("--exp-name", type=str, default=None, help="Tên thí nghiệm riêng biệt để cách ly thư mục models, logs và flight_log")
     parser.add_argument("--num-cpu", type=int, default=4, help="Số lượng CPU workers chạy song song (Mặc định: 4)")
     parser.add_argument("--timesteps", type=int, default=1000000, help="Tổng số bước huấn luyện SAC (Mặc định: 1,000,000)")
@@ -59,12 +136,27 @@ def parse_args():
     parser.add_argument("--target-entropy", type=str, default="auto", help="Entropy mục tiêu khi ent-coef=auto ('auto' = -dim(action), Mặc định: auto)")
     parser.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"], help="Thiết bị tính toán mạng nơ-ron SAC ('auto', 'cuda', 'cpu', Mặc định: auto)")
 
+    curr_group = parser.add_mutually_exclusive_group()
+    curr_group.add_argument("--curriculum", dest="use_curriculum", action="store_true", help="Bật Curriculum Learning 3 cấp độ (Mặc định: BẬT)")
+    curr_group.add_argument("--no-curriculum", dest="use_curriculum", action="store_false", help="Tắt hoàn toàn Curriculum Learning, cố định ở Level 3 (hoặc --start-level chỉ định)")
+    parser.set_defaults(use_curriculum=True)
+
+    parser.add_argument("--start-level", type=int, default=None, help="Level khởi đầu hoặc level cố định khi tắt curriculum (1 đến 3, Mặc định: 1 khi bật curriculum, 3 khi --no-curriculum)")
+    parser.add_argument("--window-size", type=int, default=100, help="Cửa sổ đánh giá số episode gần nhất (Mặc định: 100)")
+    parser.add_argument("--threshold-advance", type=float, default=0.8, help="Tỷ lệ thắng tối thiểu để thăng cấp Level (Mặc định: 0.8)")
+    parser.add_argument("--threshold-retreat", type=float, default=0.2, help="Tỷ lệ thắng tối thiểu để không bị hạ Level (Mặc định: 0.2)")
+
     args = parser.parse_args()
 
     if args.num_cpu < 1:
         parser.error(f"--num-cpu phải >= 1 (nhận được: {args.num_cpu})")
     if args.buffer_size < args.batch_size:
         parser.error(f"--buffer-size ({args.buffer_size}) phải >= --batch-size ({args.batch_size})")
+
+    if args.start_level is not None and not (config.MIN_CURRICULUM_LEVEL <= args.start_level <= config.MAX_CURRICULUM_LEVEL):
+        parser.error(
+            f"--start-level phải nằm trong khoảng {config.MIN_CURRICULUM_LEVEL} đến {config.MAX_CURRICULUM_LEVEL} (nhận được: {args.start_level})"
+        )
 
     args.ent_coef = parse_ent_coef(args.ent_coef)
     if args.target_entropy != "auto":
@@ -84,6 +176,12 @@ def estimate_buffer_ram_gb(buffer_size: int) -> float:
 def main():
     args = parse_args()
 
+    target_level = (
+        args.start_level
+        if args.start_level is not None
+        else (config.MIN_CURRICULUM_LEVEL if args.use_curriculum else config.MAX_CURRICULUM_LEVEL)
+    )
+
     if args.exp_name:
         models_dir = os.path.join(current_dir, "models", args.exp_name)
         logs_dir = os.path.join(current_dir, "logs", args.exp_name)
@@ -97,15 +195,17 @@ def main():
         logs_dir = os.path.join(current_dir, "logs", "sac")
         flight_log_path = os.path.join(logs_dir, "drone_flight_log_sac.csv")
         monitor_log_path = os.path.join(logs_dir, "monitor_sac.csv")
-        ckpt_prefix = f"drone_sac_{args.num_cpu}cpu"
-        final_filename = "drone_sac_final.zip"
-        interrupted_filename = "drone_sac_interrupted.zip"
+        tag = "curriculum" if args.use_curriculum else "nocurr"
+        ckpt_prefix = f"drone_sac_{tag}_{args.num_cpu}cpu"
+        final_filename = f"drone_sac_{tag}_final.zip"
+        interrupted_filename = f"drone_sac_{tag}_interrupted.zip"
 
     os.makedirs(models_dir, exist_ok=True)
     os.makedirs(logs_dir, exist_ok=True)
 
+    lvl_name = config.CURRICULUM_LEVELS[target_level]["name"]
     print("=" * 85)
-    print("🌵 HUẤN LUYỆN SONG SONG SAC + ẢNH FPV & TỌA ĐỘ ĐÍCH (GRADUATION)")
+    print("🌵 HUẤN LUYỆN SONG SONG SAC CURRICULUM + ẢNH FPV & TỌA ĐỘ ĐÍCH (GRADUATION)")
     print("=" * 85)
     if args.exp_name:
         print(f"🏷️ Tên thí nghiệm (Exp Name): {args.exp_name} (Thư mục độc lập)")
@@ -116,9 +216,13 @@ def main():
     print(f"📦 Batch Size: {args.batch_size} | Train freq: {args.train_freq} | Gradient steps: {args.gradient_steps}")
     print(f"⚙️ LR: {args.lr} | Gamma: {args.gamma} | Tau: {args.tau} | Ent: {args.ent_coef} | Target Entropy: {args.target_entropy}")
     print(f"🎯 Tổng số bước huấn luyện: {args.timesteps:,}")
-    print(f"🌵 Cấu hình bản đồ: {config.NUM_OBSTACLES} cột xương rồng | Đích Y: {config.GOAL_Y_RANGE}m")
+    if args.use_curriculum:
+        print(f"📈 Curriculum Learning: BẬT (Bắt đầu từ Level {target_level} - {lvl_name}, Tự động tăng/giảm theo Win Rate)")
+        print(f"   Window={args.window_size} | Advance={args.threshold_advance} | Retreat={args.threshold_retreat}")
+    else:
+        print(f"🚫 Curriculum Learning: TẮT (Khóa cứng độ khó ở Level {target_level} - {lvl_name})")
     print(f"🛡️ Margin va chạm gai (Collision Margin): {config.COLLISION_MARGIN}m")
-    print(f"🎯 Bán kính đích (Goal Threshold): {config.GOAL_THRESHOLD}m | Độ cao đích: [{config.GOAL_Z_MIN}, {config.GOAL_Z_MAX}]m")
+    print(f"🎯 Bán kính đích (Goal Threshold): {config.GOAL_THRESHOLD}m | Đích Y: {config.GOAL_Y_RANGE}m | Độ cao đích: [{config.GOAL_Z_MIN}, {config.GOAL_Z_MAX}]m")
     print(f"📁 Thư mục lưu Models: {models_dir}")
     print(f"📁 Thư mục lưu Logs TensorBoard: {logs_dir}")
     if args.resume_model:
@@ -126,12 +230,24 @@ def main():
     print("-" * 85)
 
     print(f"⏳ Đang khởi tạo {args.num_cpu} tiến trình môi trường MuJoCo...")
-    env_fns = [make_env(rank=i, seed=42) for i in range(args.num_cpu)]
+    env_fns = [make_env(rank=i, seed=42, initial_level=target_level) for i in range(args.num_cpu)]
     vec_env = SubprocVecEnv(env_fns)
     vec_env = VecMonitor(vec_env, filename=monitor_log_path)
-    print("✅ Đã khởi tạo thành công tất cả các CPU workers!")
+    vec_env.env_method("set_level", target_level)
+    print(f"✅ Đã khởi tạo thành công tất cả các CPU workers (Độ khó ban đầu: Level {target_level} - {lvl_name})!")
 
     callbacks = []
+    if args.use_curriculum:
+        curriculum_cb = GlobalCurriculumCallback(
+            window_size=args.window_size,
+            threshold_advance=args.threshold_advance,
+            threshold_retreat=args.threshold_retreat,
+            min_level=config.MIN_CURRICULUM_LEVEL,
+            max_level=config.MAX_CURRICULUM_LEVEL,
+            start_level=target_level,
+            verbose=1,
+        )
+        callbacks.append(curriculum_cb)
 
     checkpoint_cb = CheckpointCallback(
         save_freq=max(1, args.save_freq // args.num_cpu),
@@ -178,7 +294,8 @@ def main():
             **sac_kwargs
         )
 
-    print("\n🏁 BẮT ĐẦU HUẤN LUYỆN [SAC] (Nhấn Ctrl+C để dừng an toàn bất kỳ lúc nào)...")
+    mode_str = f"SAC CURRICULUM (START LEVEL {target_level})" if args.use_curriculum else f"SAC KHÓA CỨNG LEVEL {target_level}"
+    print(f"\n🏁 BẮT ĐẦU HUẤN LUYỆN [{mode_str}] (Nhấn Ctrl+C để dừng an toàn bất kỳ lúc nào)...")
     print("=" * 85)
 
     start_t = time.time()

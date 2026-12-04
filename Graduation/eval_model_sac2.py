@@ -70,6 +70,8 @@ def evaluate():
         description="Đánh giá Model SAC đã huấn luyện với Ablation Test đồng bộ cho APF hint và Camera FPV"
     )
     parser.add_argument("--model-path",   type=str, default=None, help="Đường dẫn file model (.zip). Mặc định: tự tìm model SAC mới nhất")
+    parser.add_argument("--level",        type=int, default=config.MAX_CURRICULUM_LEVEL, choices=[1, 2, 3],
+                        help="Cấp độ Curriculum cần test (1: trống, 2: cột nhẵn, 3: cột có gai; Mặc định: 3)")
     parser.add_argument("--episodes",     type=int, default=5,    help="Số lượng episode test (Mặc định: 5)")
     parser.add_argument("--apf-mode",     type=str, default="none", choices=["zero", "random", "none"],
                         help="Chế độ APF hint: 'zero' (gán = 0.0), 'random' (nhiễu [-1, 1]), 'none' (giữ nguyên bình thường, Mặc định)")
@@ -105,15 +107,17 @@ def evaluate():
         print(f"❌ KHÔNG TÌM THẤY FILE MODEL TẠI: {model_path}")
         return
 
+    lvl_name = config.CURRICULUM_LEVELS[args.level]["name"]
     gui = not args.no_gui
     print(f"🎮 Giao diện 3D GUI : {'BẬT' if gui else 'TẮT'}")
-    print(f"🌵 Cấu hình bản đồ  : {config.NUM_OBSTACLES} cột xương rồng | Đích Y: {config.GOAL_Y_RANGE}m")
+    print(f"🌵 Cấp độ đánh giá  : Level {args.level} ({lvl_name}) | Đích Y: {config.GOAL_Y_RANGE}m")
     print(f"🧭 Chế độ APF Hint  : {apf_desc_map[args.apf_mode]}")
     print(f"📷 Chế độ Camera FPV: {cam_desc_map[args.camera_mode]}")
     print(f"💾 File log quỹ đạo thua: {args.failed_log}")
     print("-" * 80)
 
-    env = DronePPOCurriculumEnv(gui=gui, show_marker=args.show_marker)
+    env = DronePPOCurriculumEnv(gui=gui, show_marker=args.show_marker, initial_level=args.level)
+    env.set_level(args.level)
 
     model = SAC.load(model_path, env=env, buffer_size=1)
     print("✅ Đã nạp thành công mô hình SAC!")
