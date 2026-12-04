@@ -93,3 +93,14 @@ include = ["multi_drone_mujoco*", "Graduation*"]
 
 [tool.pytest.ini_options]
 testpaths = ["multi_drone_mujoco/tests", "Graduation"]
+
+# Cấu hình kho PyTorch CUDA 12.8 (tương thích Driver NVIDIA CUDA >= 12.8, bao gồm 12.9)
+# - Nếu dùng pip chuẩn: chạy `pip install -r requirements.txt` (hoặc thêm `--extra-index-url https://download.pytorch.org/whl/cu128`)
+# - Nếu dùng uv: `uv sync` / `uv pip install -e .` sẽ tự động đọc cấu hình dưới đây
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
