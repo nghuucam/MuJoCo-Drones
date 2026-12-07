@@ -1,4 +1,3 @@
-# Tự động lấy PyTorch bản GPU CUDA 12.8 (chạy tối ưu trên NVIDIA Driver CUDA 12.8 / 12.9)
-# và cài đặt toàn bộ dự án + thư viện định nghĩa trong pyproject.toml:
---extra-index-url https://download.pytorch.org/whl/cu128
+# Lưu ý: Để cài đặt kèm GPU trên Windows, hãy chạy `install_gpu.bat`
+# (vì `--extra-index-url` của pip sẽ ưu tiên bản `torch` số phiên bản cao hơn trên PyPI là bản +cpu).
 -e .

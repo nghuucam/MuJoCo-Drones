@@ -87,12 +87,21 @@ CAMERA_HALF_FOV = 37.5
 MAX_ALPHA_DEG = 35.0
 MAX_BETA_DEG = 30.0
 
-APF_LOOKAHEAD_RANGE = 1.0
-APF_REPULSION_RANGE = 0.35
-APF_REPULSION_GAIN = 0.6
-
 OBS_STATE_REL_NOISE = 0.05
 MAX_GOAL_DIST = 25.0
+
+# Cấu hình 3D Vortex Bounded APF Teacher (chỉ chấm điểm qua Reward Shaping, không đưa vào obs)
+APF_TEACHER_ENABLED = True
+APF_BETA_SCALE = 0.005            # beta_eff = 0.005 * (100 - WR%) -> [0.0, 0.50]
+APF_REWARD_SHARPNESS = 2.0        # r_apf = -beta_eff * (1 - exp(-2.0 * e^2))
+APF_CYL_INFLUENCE_RANGE = 1.3     # Tầm ảnh hưởng từ vỏ cột trụ (m)
+APF_CYL_RADIAL_GAIN = 1.2         # Trọng số lực đẩy hướng tâm cột
+APF_CYL_VORTEX_GAIN = 0.8         # Trọng số lực xoáy tiếp tuyến phá local minima
+APF_SPIKE_INFLUENCE_RANGE = 0.6   # Tầm ảnh hưởng từ đoạn thân & đầu gai (m)
+APF_SPIKE_GAIN = 1.2              # Trọng số lực đẩy gai 3D
+APF_SPIKE_Z_WEIGHT = 0.4          # Tỷ lệ lực đẩy trục Z cho gai
+APF_Z_BOUND_MARGIN = 0.20         # Vùng đệm trần/sàn (m)
+APF_Z_BOUND_GAIN = 0.6            # Trọng số đẩy tránh biên trần/sàn
 
 GUI_CAMERA_TRACKING = True
 GUI_CAMERA_DISTANCE = 3.5

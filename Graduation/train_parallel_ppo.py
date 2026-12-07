@@ -24,7 +24,8 @@ from flight_logger_callback import FlightLoggerCallback
 
 
 class GlobalCurriculumCallback(BaseCallback):
-    """Callback theo dõi Success Rate toàn cục để chuyển cấp Curriculum (Level 1 -> 2 -> 3) cho tất cả CPU workers."""
+    """Callback theo dõi Success Rate toàn cục để chuyển cấp Curriculum (Level 1 -> 2 -> 3)
+    và cập nhật hệ số phạt mềm APF Teacher beta_eff = 0.005 * (100 - WR%) cho tất cả CPU workers."""
 
     def __init__(
         self,
@@ -34,6 +35,7 @@ class GlobalCurriculumCallback(BaseCallback):
         min_level: int = config.MIN_CURRICULUM_LEVEL,
         max_level: int = config.MAX_CURRICULUM_LEVEL,
         start_level: int = config.MIN_CURRICULUM_LEVEL,
+        enable_level_switch: bool = True,
         verbose: int = 1,
     ):
         super().__init__(verbose)
@@ -43,28 +45,44 @@ class GlobalCurriculumCallback(BaseCallback):
         self.min_level = min_level
         self.max_level = max_level
         self.current_level = start_level
+        self.enable_level_switch = enable_level_switch
         self.episode_outcomes = deque(maxlen=window_size)
 
     def _init_callback(self) -> None:
         self._update_env_levels()
+        self._sync_apf_win_rate(0.0)
 
     def _update_env_levels(self) -> None:
         self.training_env.env_method("set_level", self.current_level)
 
+    def _sync_apf_win_rate(self, win_rate_pct: float) -> None:
+        self.training_env.env_method("set_win_rate", float(win_rate_pct))
+
     def _on_step(self) -> bool:
+        wr = float(np.mean(self.episode_outcomes)) if len(self.episode_outcomes) > 0 else 0.0
         self.logger.record("curriculum/level", float(self.current_level))
         if len(self.episode_outcomes) > 0:
-            self.logger.record("curriculum/win_rate", float(np.mean(self.episode_outcomes)))
+            self.logger.record("curriculum/win_rate", wr)
+        if getattr(config, "APF_TEACHER_ENABLED", True):
+            beta_eff = float(getattr(config, "APF_BETA_SCALE", 0.005) * (100.0 - wr * 100.0))
+            self.logger.record("apf/beta_eff", beta_eff)
 
         if self.num_timesteps < getattr(self.model, "learning_starts", 0):
             return True
 
         dones = self.locals.get("dones", [])
         infos = self.locals.get("infos", [])
+        updated = False
         for done, info in zip(dones, infos):
             if done and "is_success" in info:
                 self.episode_outcomes.append(float(info.get("is_success", False)))
-                self._maybe_adjust_level()
+                updated = True
+                if self.enable_level_switch:
+                    self._maybe_adjust_level()
+
+        if updated:
+            new_wr_pct = (float(np.mean(self.episode_outcomes)) * 100.0) if len(self.episode_outcomes) > 0 else 0.0
+            self._sync_apf_win_rate(new_wr_pct)
 
         return True
 
@@ -216,17 +234,17 @@ def main():
     print(f"✅ Đã khởi tạo thành công tất cả các CPU workers (Độ khó ban đầu: Level {target_level} - {lvl_name})!")
 
     callbacks = []
-    if args.use_curriculum:
-        curriculum_cb = GlobalCurriculumCallback(
-            window_size=args.window_size,
-            threshold_advance=args.threshold_advance,
-            threshold_retreat=args.threshold_retreat,
-            min_level=config.MIN_CURRICULUM_LEVEL,
-            max_level=config.MAX_CURRICULUM_LEVEL,
-            start_level=target_level,
-            verbose=1,
-        )
-        callbacks.append(curriculum_cb)
+    curriculum_cb = GlobalCurriculumCallback(
+        window_size=args.window_size,
+        threshold_advance=args.threshold_advance,
+        threshold_retreat=args.threshold_retreat,
+        min_level=config.MIN_CURRICULUM_LEVEL,
+        max_level=config.MAX_CURRICULUM_LEVEL,
+        start_level=target_level,
+        enable_level_switch=args.use_curriculum,
+        verbose=1,
+    )
+    callbacks.append(curriculum_cb)
 
     checkpoint_cb = CheckpointCallback(
         save_freq=max(1, args.save_freq // args.num_cpu),

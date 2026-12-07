@@ -19,24 +19,27 @@ from multi_drone_mujoco.control.dsl_pid_control import DSLPIDControl
 from multi_drone_mujoco.utils.enums import DroneModel, Physics, ActionType, ObservationType
 import config
 
-from env_apf_geometry import APFGeometryMixin
+from env_obstacle_geometry import ObstacleGeometryMixin
 from env_map_builder import MapBuilderMixin
 from env_camera_gui import CameraGUIMixin
+from env_apf_teacher import APFTeacherMixin
 
 
 class DronePPOCurriculumEnv(
-    APFGeometryMixin,
+    APFTeacherMixin,
+    ObstacleGeometryMixin,
     MapBuilderMixin,
     CameraGUIMixin,
     BaseAviary,
 ):
     """Môi trường Gymnasium cho Drone RL tích hợp Curriculum Learning 3 cấp độ & Cột trụ Gai xương rồng.
 
-    Kiến trúc tách thành 4 module độc lập:
+    Kiến trúc tách thành 5 module độc lập:
     1. drone_ppo_curriculum_env.py : Vòng lặp RL cốt lõi (reset, step, reward, collision/win/overmap, obs).
-    2. env_apf_geometry.py         : Tính khoảng cách cột/gai vector hóa & Trường thế nhân tạo (APF).
-    3. env_map_builder.py          : Phân bố vị trí cột ngẫu nhiên & Sinh cấu trúc XML MuJoCo 3D theo Level.
-    4. env_camera_gui.py           : Chụp ảnh Camera FPV 64x64, điều khiển 3D Viewer & cửa sổ POV Tkinter.
+    2. env_apf_teacher.py          : 3D Vortex Bounded APF Teacher (chỉ chấm điểm Reward Shaping, không vào obs).
+    3. env_obstacle_geometry.py    : Tính khoảng cách cột/gai vector hóa phục vụ kiểm tra va chạm.
+    4. env_map_builder.py          : Phân bố vị trí cột ngẫu nhiên & Sinh cấu trúc XML MuJoCo 3D theo Level.
+    5. env_camera_gui.py           : Chụp ảnh Camera FPV 64x64, điều khiển 3D Viewer & cửa sổ POV Tkinter.
     """
 
     def __init__(self, gui: bool = False, show_marker: bool = True, initial_level: int = config.MAX_CURRICULUM_LEVEL):
@@ -106,6 +109,8 @@ class DronePPOCurriculumEnv(
 
         self.accumulated_substep_reward = 0.0
         self.total_accumulated_reward = 0.0
+        self.last_apf_reward = 0.0
+        self.set_win_rate(0.0)
 
         self.saved_cam_azimuth = getattr(config, "GUI_CAMERA_AZIMUTH", -90.0)
         self.saved_cam_elevation = getattr(config, "GUI_CAMERA_ELEVATION", -20.0)
@@ -190,6 +195,7 @@ class DronePPOCurriculumEnv(
         self.cleared_obstacles = set()
         self.accumulated_substep_reward = 0.0
         self.total_accumulated_reward = 0.0
+        self.last_apf_reward = 0.0
 
         self.y_min_limit = float(self.goal[0][1] - config.OVERMAP_PAST_GOAL_DISTANCE)
         self.y_max_limit = float(start_pos[1] + config.OVERMAP_BEHIND_START_DISTANCE)
@@ -224,15 +230,15 @@ class DronePPOCurriculumEnv(
 
         r_xy = d * math.cos(beta_rad)
         d_forward = r_xy * math.cos(alpha_rad)
-        d_right = r_xy * math.sin(alpha_rad)
+        d_left = r_xy * math.sin(alpha_rad)
         dz = d * math.sin(beta_rad)
 
         body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "drone0")
         rot_mat = np.array(self.data.xmat[body_id]).reshape(3, 3)
         v_forward = rot_mat[:, 0]
-        v_right = rot_mat[:, 1]
+        v_left = rot_mat[:, 1]
 
-        delta_world_xy = d_forward * v_forward[:2] + d_right * v_right[:2]
+        delta_world_xy = d_forward * v_forward[:2] + d_left * v_left[:2]
         delta_world_x = float(delta_world_xy[0])
         delta_world_y = float(delta_world_xy[1])
         delta_world_z = float(dz)
@@ -253,7 +259,9 @@ class DronePPOCurriculumEnv(
             target_yaw = self.rpy[0, 2]
         self.target_rpy = np.array([0.0, 0.0, target_yaw])
 
-        substep_accum_reward = 0.0
+        # Chấm điểm bám thầy 3D Vortex Bounded APF tại trạng thái hiện tại s_t (trước khi bay)
+        self.last_apf_reward = self._compute_apf_reward(norm_a, norm_b)
+        substep_accum_reward = self.last_apf_reward
         for sub in range(config.SUBSTEPS_PER_ACTION):
             cur_p = self.pos[0]
             cur_q = self.quat[0]
@@ -428,6 +436,8 @@ class DronePPOCurriculumEnv(
             "curriculum_level": int(self.current_level),
             "cleared_obstacles": int(len(self.cleared_obstacles)),
             "accumulated_reward": float(self.accumulated_substep_reward),
+            "apf_reward": float(self.last_apf_reward),
+            "apf_beta_eff": float(getattr(self, "apf_beta_eff", 0.0)),
             "total_reward": float(self.total_accumulated_reward),
             "start_pos": self.INIT_XYZS[0].tolist(),
             "goal_pos": self.goal[0].tolist(),
@@ -435,7 +445,7 @@ class DronePPOCurriculumEnv(
         }
 
     def _get_obs(self):
-        """Tạo không gian quan sát đa phương thức: ảnh FPV RGB + [khoảng cách tới đích, góc lệch yaw, góc lệch pitch] (không APF)."""
+        """Tạo không gian quan sát đa phương thức: ảnh FPV RGB + [khoảng cách tới đích, góc lệch yaw, góc lệch pitch]."""
         fpv_img = self._get_fpv_image()
         cur_p = self.pos[0]
         cur_rpy = self.rpy[0]

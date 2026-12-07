@@ -117,15 +117,21 @@ class MapBuilderMixin:
       <geom name="geom_obstacle_{i}" type="cylinder" size="{config.CYLINDER_RADIUS} {h_half}" rgba="0.1 0.6 0.25 1" contype="1" conaffinity="1"/>{spikes_xml}
     </body>"""
 
-        # Cache mảng NumPy cố định cho cả episode để vector hóa phép tính khoảng cách
+        # Cache mảng NumPy cố định cho cả episode để vector hóa phép tính khoảng cách & APF 3D
         self._obs_xy = np.array([[o[0], o[1]] for o in self.obstacle_data], dtype=np.float64).reshape(-1, 2)
         self._obs_h = np.array([o[2] for o in self.obstacle_data], dtype=np.float64)
+        spike_bases = []
         spike_tips = []
         spike_rads = []
         for o in self.obstacle_data:
             for (sp_x, sp_y, sp_z, sp_len, sp_rad) in o[3]:
+                tip_norm = math.hypot(sp_x, sp_y) + 1e-8
+                base_x = o[0] + config.CYLINDER_RADIUS * (sp_x / tip_norm)
+                base_y = o[1] + config.CYLINDER_RADIUS * (sp_y / tip_norm)
+                spike_bases.append([base_x, base_y, sp_z])
                 spike_tips.append([o[0] + sp_x, o[1] + sp_y, sp_z])
                 spike_rads.append(sp_rad)
+        self._spike_bases = np.array(spike_bases, dtype=np.float64).reshape(-1, 3)
         self._spike_tips = np.array(spike_tips, dtype=np.float64).reshape(-1, 3)
         self._spike_rads = np.array(spike_rads, dtype=np.float64)
 

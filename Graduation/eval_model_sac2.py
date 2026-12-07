@@ -34,19 +34,10 @@ def get_default_model_path():
     return final_path
 
 
-def mask_observation(obs, apf_mode: str = "zero", camera_mode: str = "none"):
-    """Vô hiệu hóa APF hint (nếu state cũ >= 18 chiều) và/hoặc Camera FPV (rgb) theo 3 chế độ: 'none', 'zero', 'random'."""
-    masked_state = obs["state"].copy()
-    if masked_state.shape[0] >= 18:
-        if apf_mode == "zero":
-            masked_state[16] = 0.0
-            masked_state[17] = 0.0
-        elif apf_mode == "random":
-            masked_state[16] = float(np.random.uniform(-1.0, 1.0))
-            masked_state[17] = float(np.random.uniform(-1.0, 1.0))
-
+def mask_observation(obs, camera_mode: str = "none"):
+    """Vô hiệu hóa Camera FPV (rgb) theo 3 chế độ Ablation: 'none', 'zero', 'random'."""
     if camera_mode == "zero":
-        # Tô đen toàn bộ ảnh (0) — tương đương lấy nắp đen che kín ống kính camera
+        # Tô đen toàn bộ ảnh (0) — tương đương che kín ống kính camera
         masked_rgb = np.zeros_like(obs["rgb"], dtype=np.uint8)
     elif camera_mode == "random":
         # Phủ nhiễu hạt ngẫu nhiên [0, 255] — tương đương camera bị nhiễu sóng / hỏng cảm biến
@@ -56,50 +47,38 @@ def mask_observation(obs, apf_mode: str = "zero", camera_mode: str = "none"):
 
     return {
         "rgb": masked_rgb,
-        "state": masked_state,
+        "state": obs["state"].copy(),
     }
-
-
-def mask_apf_hint(obs, mode: str = "zero"):
-    """Giữ hàm tương thích ngược: chỉ loại bỏ APF hint."""
-    return mask_observation(obs, apf_mode=mode, camera_mode="none")
 
 
 def evaluate():
     parser = argparse.ArgumentParser(
-        description="Đánh giá Model SAC đã huấn luyện với Ablation Test đồng bộ cho APF hint và Camera FPV"
+        description="Đánh giá Model SAC đã huấn luyện với Ablation Test cho Camera FPV"
     )
     parser.add_argument("--model-path",   type=str, default=None, help="Đường dẫn file model (.zip). Mặc định: tự tìm model SAC mới nhất")
     parser.add_argument("--level",        type=int, default=config.MAX_CURRICULUM_LEVEL, choices=[1, 2, 3],
                         help="Cấp độ Curriculum cần test (1: trống, 2: cột nhẵn, 3: cột có gai; Mặc định: 3)")
     parser.add_argument("--episodes",     type=int, default=5,    help="Số lượng episode test (Mặc định: 5)")
-    parser.add_argument("--apf-mode",     type=str, default="none", choices=["zero", "random", "none"],
-                        help="Chế độ APF hint: 'zero' (gán = 0.0), 'random' (nhiễu [-1, 1]), 'none' (giữ nguyên bình thường, Mặc định)")
     parser.add_argument("--camera-mode",  type=str, default="none", choices=["none", "zero", "random"],
                         help="Chế độ Camera FPV: 'none' (bình thường, Mặc định), 'zero' (ảnh đen che kín camera), 'random' (nhiễu hạt [0, 255])")
     parser.add_argument("--no-gui",       action="store_true",    help="Tắt giao diện 3D (Chỉ in kết quả log)")
     parser.add_argument("--show-marker",  action="store_true",    help="Bật lại con trỏ chấm trắng khổng lồ trên đầu Drone")
     parser.add_argument("--quiet",        action="store_true",    help="Ẩn bảng in tọa độ chi tiết từng bước")
-    parser.add_argument("--failed-log",   type=str, default=os.path.join(LOGS_DIR, "failed_trajectories_sac_no_apf.json"),
+    parser.add_argument("--failed-log",   type=str, default=os.path.join(LOGS_DIR, "failed_trajectories_sac_ablation.json"),
                         help="Đường dẫn lưu file JSON các quỹ đạo thất bại")
     args = parser.parse_args()
 
     model_path = args.model_path if (args.model_path and os.path.exists(args.model_path)) else get_default_model_path()
 
-    apf_desc_map = {
-        "none": "BÌNH THƯỜNG (giữ nguyên APF hint)",
-        "zero": "ZERO (gán state[16:18] = 0.0)",
-        "random": "RANDOM (nhiễu ngẫu nhiên [-1, 1])",
-    }
     cam_desc_map = {
         "none": "BÌNH THƯỜNG (giữ nguyên ảnh FPV)",
         "zero": "ZERO (ảnh đen 0 — che kín ống kính)",
         "random": "RANDOM (nhiễu hạt RGB [0, 255])",
     }
-    mode_tag = f"APF: {args.apf_mode.upper()} | CAM: {args.camera_mode.upper()}"
+    mode_tag = f"CAM: {args.camera_mode.upper()}"
 
     print("=" * 80)
-    print(f"🛸 ĐÁNH GIÁ MÔ HÌNH DRONE SAC — ABLATION TEST ({mode_tag})")
+    print(f"🛸 ĐÁNH GIÁ MÔ HÌNH DRONE SAC — CAMERA ABLATION TEST ({mode_tag})")
     print("=" * 80)
     print(f"📦 Đang nạp Model từ: {model_path}")
 
@@ -111,7 +90,6 @@ def evaluate():
     gui = not args.no_gui
     print(f"🎮 Giao diện 3D GUI : {'BẬT' if gui else 'TẮT'}")
     print(f"🌵 Cấp độ đánh giá  : Level {args.level} ({lvl_name}) | Đích Y: {config.GOAL_Y_RANGE}m")
-    print(f"🧭 Chế độ APF Hint  : {apf_desc_map[args.apf_mode]}")
     print(f"📷 Chế độ Camera FPV: {cam_desc_map[args.camera_mode]}")
     print(f"💾 File log quỹ đạo thua: {args.failed_log}")
     print("-" * 80)
@@ -153,7 +131,7 @@ def evaluate():
         step_count = 0
 
         for step in range(config.MAX_STEPS):
-            obs_masked = mask_observation(obs, apf_mode=args.apf_mode, camera_mode=args.camera_mode)
+            obs_masked = mask_observation(obs, camera_mode=args.camera_mode)
             action, _states = model.predict(obs_masked, deterministic=True)
             obs, reward, terminated, truncated, info = env.step(action)
 
@@ -236,7 +214,6 @@ def evaluate():
 
             failed_episodes_data.append({
                 "episode_index": int(ep + 1),
-                "apf_mode": args.apf_mode,
                 "camera_mode": args.camera_mode,
                 "result_type": result_type,
                 "reason": status_str,
@@ -309,10 +286,6 @@ def evaluate():
         print(f"\n   💡 Hết bước: Trung bình còn cách đích {avg_os_dist:.2f}m sau {avg_os_step:.0f} bước.")
     if overmaps:
         print(f"\n   💡 Văng map: Drone mất định hướng và bay vượt ra ngoài biên bản đồ.")
-
-    if failed_episodes_data:
-        print(f"\n📊 ĐỂ VẼ CÁC MÀN CHƠI THUA, HÃY CHẠY LỆNH:")
-        print(f"   python plot_failed_trajectories.py --input {args.failed_log}")
     print("=" * 80)
 
     env.close()
